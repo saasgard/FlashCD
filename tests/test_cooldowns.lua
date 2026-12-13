@@ -5,6 +5,17 @@ BASE_CD[4] = 6000
 SPELLBOOK[#SPELLBOOK + 1] = { spellID = 5, name = "Faerie Fire" }       -- cooldown not reported
 SPELLBOOK[#SPELLBOOK + 1] = { spellID = 7, name = "Demoralizing Roar" } -- replaced in a form
 SPELLBOOK[#SPELLBOOK + 1] = { spellID = 9, name = "Maul" }              -- no cooldown at first
+SPELLBOOK[#SPELLBOOK + 1] = { spellID = 11, name = "Wrath" }            -- no cooldown
+SPELLBOOK[#SPELLBOOK + 1] = { spellID = 12, name = "Thorns" }           -- no cooldown
+SPELLBOOK[#SPELLBOOK + 1] = { spellID = 13, name = "Rejuvenation" }     -- no cooldown
+-- three versions sharing one 15 s cooldown, reported by the game
+SPELLBOOK[#SPELLBOOK + 1] = { spellID = 21, name = "Feral Charge" }
+SPELLBOOK[#SPELLBOOK + 1] = { spellID = 22, name = "Feral Charge - Bear" }
+SPELLBOOK[#SPELLBOOK + 1] = { spellID = 23, name = "Feral Charge - Cat" }
+BASE_CD[21], BASE_CD[22], BASE_CD[23] = 15000, 15000, 15000
+-- two versions sharing a cooldown the game doesn't report
+SPELLBOOK[#SPELLBOOK + 1] = { spellID = 31, name = "Pounce" }
+SPELLBOOK[#SPELLBOOK + 1] = { spellID = 32, name = "Pounce - Prowl" }
 local db = LoadAddon()
 local fl = RecordFlashes()
 FlashCD.TrackKey("Growl")
@@ -39,6 +50,44 @@ FlashCD.AutoTrack()
 CooldownFor("Faerie Fire", 6)
 check(db.spells["Faerie Fire"] == nil, "an unticked spell isn't tracked again")
 check(db.learnedCD["Faerie Fire"] == 6, "... but its cooldown is still learned")
+
+-- an interrupt locks the Nature school: all its spells "cool down" together
+ACTIVE[SpellID("Wrath")], ACTIVE[SpellID("Thorns")], ACTIVE[SpellID("Rejuvenation")] = true, true, true
+fire("SPELL_UPDATE_COOLDOWN")
+Advance(6)
+ACTIVE[SpellID("Wrath")], ACTIVE[SpellID("Thorns")], ACTIVE[SpellID("Rejuvenation")] = false, false, false
+fire("SPELL_UPDATE_COOLDOWN")
+Advance(0.3)
+check(db.spells["Wrath"] == nil and db.spells["Thorns"] == nil and db.spells["Rejuvenation"] == nil,
+    "a school lockout doesn't track the locked spells")
+check(db.learnedCD["Wrath"] == nil, "... nor learn a cooldown for them")
+CooldownFor("Wrath", 6)
+check(db.spells["Wrath"] ~= nil, "a cooldown on one spell alone is still learned afterwards")
+
+-- one cast, several spells on the same cooldown
+local function Together(names, seconds, castID)
+    if castID then fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", castID) end
+    for _, n in ipairs(names) do ACTIVE[SpellID(n)] = true end
+    fire("SPELL_UPDATE_COOLDOWN")
+    Advance(seconds)
+    for _, n in ipairs(names) do ACTIVE[SpellID(n)] = false end
+    fire("SPELL_UPDATE_COOLDOWN")
+    Advance(0.3)
+end
+local charges = { "Feral Charge", "Feral Charge - Bear", "Feral Charge - Cat" }
+check(db.spells["Feral Charge - Bear"] ~= nil and db.spells["Feral Charge - Cat"] ~= nil, "all Feral Charge versions are tracked")
+n = #fl
+Together(charges, 15, 23)
+check(#fl == n + 1, "a shared cooldown flashes once, not once per spell")
+check(fl[#fl] == "Feral Charge - Cat", "... and it's the one you cast")
+n = #fl
+Together(charges, 15)
+check(#fl == n + 1, "a shared cooldown flashes once also when the cast wasn't seen")
+
+Together({ "Pounce", "Pounce - Prowl" }, 10, 32)
+check(db.spells["Pounce - Prowl"] ~= nil, "a shared cooldown found after your cast is learned and tracked")
+check(db.spells["Pounce"] == nil, "... only for the spell you cast")
+check(db.learnedCD["Pounce"] == 10, "... the other one gets the learned cooldown too")
 
 -- a form version of a spell with its own cooldown
 check(db.spells["Demoralizing Roar"] == nil, "a spell without a cooldown isn't tracked out of form")

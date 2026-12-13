@@ -998,6 +998,46 @@ local function WasRealCooldown(key)
     return elapsed > NO_BASE_MIN
 end
 
+-- Your own last cast (always readable, also in combat): { id, t }.
+-- Tells a shared cooldown (one cast, several spells) from a school lockout.
+local lastCast
+
+local function WasJustCast(key, since)
+    if not lastCast or not since or since == 0 then return false end
+    if math.abs(lastCast.t - since) > 1 then return false end
+    local id = lastCast.id
+    return id == FlashCD.GetSpellID(key) or id == SpellRef(key)
+        or FlashCD.GetSpellName(id) == key
+end
+
+function FlashCD.OnSpellCast(id)
+    if type(id) ~= "number" or IsSecret(id) then return end
+    lastCast = { id = id, t = GetTime() }
+end
+
+-- Split `list` (entries with .since) into bunches that started on cooldown
+-- together. A start time of 0 (unknown) is never bunched.
+local function Bunch(list)
+    local bunches = {}
+    for _, e in ipairs(list) do
+        local home
+        if e.since and e.since > 0 then
+            for _, b in ipairs(bunches) do
+                if b[1].since > 0 and math.abs(b[1].since - e.since) <= 0.5 then home = b break end
+            end
+        end
+        if home then home[#home + 1] = e else bunches[#bunches + 1] = { e } end
+    end
+    return bunches
+end
+
+-- the one of a bunch you cast, if any
+local function CastOf(b)
+    for _, e in ipairs(b) do
+        if WasJustCast(e.key, e.since) then return e end
+    end
+end
+
 -- Spells the game says have no cooldown, watched in case they do have one
 -- (the game doesn't report every cooldown). [name] = true
 local candidates = {}
@@ -1006,7 +1046,7 @@ local candidates = {}
 -- `busyOnly` only the ones on cooldown right now (cheap, run often).
 local function Scan(silent, busyOnly)
     local db = FlashCD.db
-    local learned
+    local learned, ready
     local function check(key, tracked)
         local now, dur = IsOnCooldown(key)
         if now == nil then return end
@@ -1019,25 +1059,18 @@ local function Scan(silent, busyOnly)
             local left = TimeLeft(key, cdSince[key])
             if left and left <= db.preWarn and left > 0.3 then
                 warned[key] = true
-                local ok, why = ShouldFlash(key)
-                if ok then
-                    FlashCD.Flash(key, nil, true)
-                    Log(key, "soon", string.format("ready in %.0f s", left))
-                end
+                ready = ready or {}
+                ready[#ready + 1] = { key = key, since = cdSince[key], soon = left }
             end
         end
         if state[key] == true and now == false and not silent and WasRealCooldown(key) then
             if tracked then
-                local ok, why = ShouldFlash(key)
-                if ok then
-                    FlashCD.Flash(key)
-                    Log(key, "flash", "flashed in " .. FlashCD.GroupOf(key).name)
-                else
-                    Log(key, "skip", "not flashed: " .. why)
-                end
+                ready = ready or {}
+                ready[#ready + 1] = { key = key, since = cdSince[key] }
             elseif cdSince[key] and cdSince[key] > 0 then
                 learned = learned or {}
-                learned[#learned + 1] = { key = key, len = lastDur[key] or (GetTime() - cdSince[key]) }
+                learned[#learned + 1] = { key = key, since = cdSince[key],
+                    len = lastDur[key] or (GetTime() - cdSince[key]) }
             end
         end
         if dur then lastDur[key] = dur end
@@ -1055,7 +1088,63 @@ local function Scan(silent, busyOnly)
             if db.spells[key] == nil then check(key, false) end
         end
     end
+    -- Spells that went on cooldown together share one (the Feral Charge
+    -- versions): flash one of them, the one you cast if it may flash.
+    if ready then
+        for _, b in ipairs(Bunch(ready)) do
+            local cast = CastOf(b)
+            local pick, why
+            if cast then
+                local ok, w = ShouldFlash(cast.key)
+                if ok then pick = cast else why = w end
+            end
+            if not pick then
+                for _, e in ipairs(b) do
+                    local ok, w = ShouldFlash(e.key)
+                    if ok then pick = e break end
+                    why = why or w
+                end
+            end
+            for _, e in ipairs(b) do
+                if e == pick then
+                    if e.soon then
+                        FlashCD.Flash(e.key, nil, true)
+                        Log(e.key, "soon", string.format("ready in %.0f s", e.soon))
+                    else
+                        FlashCD.Flash(e.key)
+                        Log(e.key, "flash", "flashed in " .. FlashCD.GroupOf(e.key).name)
+                    end
+                elseif pick then
+                    Log(e.key, "skip", "not flashed: shares its cooldown with " .. pick.key)
+                elseif not e.soon then
+                    Log(e.key, "skip", "not flashed: " .. why)
+                end
+            end
+        end
+    end
     if not learned then return end
+
+    -- An interrupt locks a whole spell school (Counterspell, Pummel, Earth
+    -- Shock...). Every untracked spell of that school then goes on "cooldown"
+    -- at the same moment and comes off together. A bunch like that is a
+    -- lockout, unless you had just cast one of its spells: then they share a
+    -- cooldown. Learn it for all of them, but track only the one you cast.
+    local kept = {}
+    for _, b in ipairs(Bunch(learned)) do
+        local cast = #b > 1 and CastOf(b)
+        for _, l in ipairs(b) do
+            if #b == 1 or l == cast then
+                kept[#kept + 1] = l
+            elseif cast then
+                db.learnedCD[l.key] = math.floor(l.len * 2 + 0.5) / 2
+                candidates[l.key] = nil
+                Log(l.key, "learn", "shares its cooldown with " .. cast.key .. " (not tracked)")
+            else
+                Log(l.key, "skip", "went on cooldown with other spells: a school lockout, not learned")
+            end
+        end
+    end
+    learned = kept
 
     -- a cooldown seen on a spell the game said had none: remember it, and
     -- track the spell unless you unticked it yourself
@@ -1823,7 +1912,8 @@ events:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 events:RegisterEvent("BAG_UPDATE_COOLDOWN")
 events:RegisterEvent("SPELLS_CHANGED")
 events:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
-events:SetScript("OnEvent", function(self, event, arg1)
+events:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+events:SetScript("OnEvent", function(self, event, arg1, _, arg3)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
         InitDB()
@@ -1834,6 +1924,8 @@ events:SetScript("OnEvent", function(self, event, arg1)
         self:UnregisterEvent("ADDON_LOADED")
     elseif not FlashCD.db then
         return
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if arg1 == "player" then FlashCD.OnSpellCast(arg3) end
     elseif event == "PLAYER_ENTERING_WORLD" then
         FlashCD.MigrateSpells()
         FlashCD.AutoTrack()

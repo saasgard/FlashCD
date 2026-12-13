@@ -1,3 +1,9 @@
+# FlashCD 1.0.2
+
+- Being interrupted no longer makes FlashCD track every spell of the locked school. A lockout puts all those spells on cooldown at once, and FlashCD took each one for a cooldown it hadn't seen before.
+- Spells that share one cooldown, like the three Feral Charge versions, flash once instead of once each. FlashCD shows the version you cast.
+- A shared cooldown the game doesn't report is still learned after you cast the spell. Only the version you cast gets tracked.
+
 # FlashCD 1.0.1
 
 - Profiles: the Profiles page now lists this character's profile by name, your other characters' and copies you save yourself. Save a copy, load one onto any character, or delete copies you no longer need.

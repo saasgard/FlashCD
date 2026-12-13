@@ -3,7 +3,7 @@
 ## Notes: Shows a spell's icon in the middle of your screen when its cooldown is ready.
 ## Author: Skeide
 ## IconTexture: Interface\AddOns\FlashCD\Media\Icon
-## Version: 1.0.1
+## Version: 1.0.2
 ## X-Curse-Project-ID: 1821980
 ## SavedVariables: FlashCDDB
 ## SavedVariablesPerCharacter: FlashCDCharDB
